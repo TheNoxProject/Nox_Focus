@@ -232,6 +232,8 @@ jobs:
           mkdir -p offline-app/app/src/main/java/com/priyamrai/noxfocus
           mkdir -p offline-app/app/src/main/res/values
           mkdir -p offline-app/app/src/main/res/mipmap-xxxhdpi
+          mkdir -p offline-app/app/src/main/res/raw
+          mkdir -p offline-app/app/src/main/res/drawable
 
           node -e '
           const fs = require("fs");
@@ -352,7 +354,7 @@ jobs:
 
               defaultConfig {
                   applicationId "com.priyamrai.noxfocus"
-                  minSdk 23
+                  minSdk 26
                   targetSdk 35
                   versionCode runNumber
                   versionName "1.0." + runNumber
@@ -400,6 +402,9 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.VIBRATE" />
+
               <application
                   android:allowBackup="true"
                   android:icon="@mipmap/ic_launcher"
@@ -417,35 +422,243 @@ jobs:
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
                   </activity>
+
+                  <receiver
+                      android:name=".AlarmReceiver"
+                      android:exported="false" />
               </application>
           </manifest>
+          EOF
+
+          cat << 'EOF' > offline-app/app/src/main/res/drawable/ic_stat.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFFFF"
+                  android:pathData="M11.99,2C6.47,2 2,6.48 2,12s4.47,10 9.99,10C17.52,22 22,17.52 22,12S17.52,2 11.99,2zM12,20c-4.42,0 -8,-3.58 -8,-8s3.58,-8 8,-8 8,3.58 8,8 -3.58,8 -8,8z" />
+              <path
+                  android:fillColor="#FFFFFFFF"
+                  android:pathData="M12.5,7H11v6l5.25,3.15 0.75,-1.23 -4.5,-2.67z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > make-wav.js
+          const fs = require("fs");
+          const rate = 22050, dur = 2.0, n = Math.floor(rate * dur);
+          const notes = [[659.25, 0], [880, 0.22], [1318.5, 0.44]];
+          const buf = Buffer.alloc(44 + n * 2);
+          buf.write("RIFF", 0); buf.writeUInt32LE(36 + n * 2, 4); buf.write("WAVE", 8); buf.write("fmt ", 12);
+          buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(1, 22);
+          buf.writeUInt32LE(rate, 24); buf.writeUInt32LE(rate * 2, 28); buf.writeUInt16LE(2, 32); buf.writeUInt16LE(16, 34);
+          buf.write("data", 36); buf.writeUInt32LE(n * 2, 40);
+          for (let i = 0; i < n; i++) {
+            const t = i / rate;
+            let v = 0;
+            for (const [f, start] of notes) {
+              if (t >= start) {
+                const u = t - start;
+                v += Math.sin(2 * Math.PI * f * u) * Math.min(1, u / 0.02) * Math.exp(-u * 3.2) * 0.25;
+              }
+            }
+            buf.writeInt16LE(Math.round(Math.max(-1, Math.min(1, v)) * 32767), 44 + i * 2);
+          }
+          fs.writeFileSync("offline-app/app/src/main/res/raw/nox_end.wav", buf);
+          console.log("Wrote nox_end.wav", buf.length, "bytes");
+          EOF
+
+          cat << 'EOF' > offline-app/app/src/main/java/com/priyamrai/noxfocus/TimerNotifier.java
+          package com.priyamrai.noxfocus;
+
+          import android.app.AlarmManager;
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.media.AudioAttributes;
+          import android.net.Uri;
+
+          final class TimerNotifier {
+              static final String CH_RUN = "nox_running";
+              static final String CH_END = "nox_end_sound";
+              static final String CH_END_QUIET = "nox_end_quiet";
+              static final int ID_RUN = 1;
+              static final int ID_END = 2;
+              static final String PREFS = "nox_timer";
+
+              private TimerNotifier() {}
+
+              static void ensureChannels(Context ctx) {
+                  NotificationManager nm = ctx.getSystemService(NotificationManager.class);
+                  if (nm == null) return;
+
+                  NotificationChannel run = new NotificationChannel(CH_RUN, "Timer running", NotificationManager.IMPORTANCE_LOW);
+                  run.setSound(null, null);
+                  run.enableVibration(false);
+                  run.setShowBadge(false);
+                  nm.createNotificationChannel(run);
+
+                  Uri sound = Uri.parse("android.resource://" + ctx.getPackageName() + "/" + R.raw.nox_end);
+                  AudioAttributes attrs = new AudioAttributes.Builder()
+                          .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                          .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                          .build();
+                  NotificationChannel end = new NotificationChannel(CH_END, "Session finished", NotificationManager.IMPORTANCE_HIGH);
+                  end.setSound(sound, attrs);
+                  end.enableVibration(true);
+                  end.setVibrationPattern(new long[] {0, 200, 120, 200});
+                  end.setShowBadge(false);
+                  nm.createNotificationChannel(end);
+
+                  NotificationChannel quiet = new NotificationChannel(CH_END_QUIET, "Session finished (no sound)", NotificationManager.IMPORTANCE_HIGH);
+                  quiet.setSound(null, null);
+                  quiet.enableVibration(true);
+                  quiet.setVibrationPattern(new long[] {0, 200, 120, 200});
+                  quiet.setShowBadge(false);
+                  nm.createNotificationChannel(quiet);
+              }
+
+              private static PendingIntent openApp(Context ctx) {
+                  Intent i = new Intent(ctx, MainActivity.class);
+                  i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                  return PendingIntent.getActivity(ctx, 0, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+              }
+
+              private static PendingIntent alarmIntent(Context ctx) {
+                  Intent i = new Intent(ctx, AlarmReceiver.class);
+                  return PendingIntent.getBroadcast(ctx, 1, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+              }
+
+              /** Rings at endsAt even if the screen is off or the app is closed, and shows the countdown. */
+              static void schedule(Context ctx, long endsAt, String title, String text, boolean sound) {
+                  ensureChannels(ctx);
+                  SharedPreferences.Editor e = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit();
+                  e.putString("title", title);
+                  e.putString("text", text);
+                  e.putBoolean("sound", sound);
+                  e.apply();
+
+                  AlarmManager am = ctx.getSystemService(AlarmManager.class);
+                  if (am != null) {
+                      am.setAlarmClock(new AlarmManager.AlarmClockInfo(endsAt, openApp(ctx)), alarmIntent(ctx));
+                  }
+
+                  NotificationManager nm = ctx.getSystemService(NotificationManager.class);
+                  if (nm == null) return;
+                  Notification.Builder b = new Notification.Builder(ctx, CH_RUN)
+                          .setSmallIcon(R.drawable.ic_stat)
+                          .setContentTitle(title)
+                          .setContentText(text == null || text.isEmpty() ? "Time left" : text)
+                          .setContentIntent(openApp(ctx))
+                          .setOngoing(true)
+                          .setOnlyAlertOnce(true)
+                          .setShowWhen(true)
+                          .setWhen(endsAt)
+                          .setUsesChronometer(true)
+                          .setChronometerCountDown(true);
+                  nm.notify(ID_RUN, b.build());
+              }
+
+              static void cancel(Context ctx) {
+                  AlarmManager am = ctx.getSystemService(AlarmManager.class);
+                  if (am != null) am.cancel(alarmIntent(ctx));
+                  clearRunning(ctx);
+              }
+
+              static void clearRunning(Context ctx) {
+                  NotificationManager nm = ctx.getSystemService(NotificationManager.class);
+                  if (nm != null) nm.cancel(ID_RUN);
+              }
+
+              /** One soft chime and a buzz when a session ends while the app is not on screen. */
+              static void fireEnd(Context ctx) {
+                  ensureChannels(ctx);
+                  clearRunning(ctx);
+                  SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                  String title = prefs.getString("title", "Session");
+                  String text = prefs.getString("text", "");
+                  boolean sound = prefs.getBoolean("sound", true);
+
+                  NotificationManager nm = ctx.getSystemService(NotificationManager.class);
+                  if (nm == null) return;
+                  Notification.Builder b = new Notification.Builder(ctx, sound ? CH_END : CH_END_QUIET)
+                          .setSmallIcon(R.drawable.ic_stat)
+                          .setContentTitle(title + " finished")
+                          .setContentText(text == null || text.isEmpty() ? "Tap to continue" : text)
+                          .setContentIntent(openApp(ctx))
+                          .setAutoCancel(true);
+                  nm.notify(ID_END, b.build());
+              }
+          }
+          EOF
+
+          cat << 'EOF' > offline-app/app/src/main/java/com/priyamrai/noxfocus/AlarmReceiver.java
+          package com.priyamrai.noxfocus;
+
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+
+          public class AlarmReceiver extends BroadcastReceiver {
+              @Override
+              public void onReceive(Context context, Intent intent) {
+                  if (MainActivity.foreground) {
+                      // The app is open and plays its own chime.
+                      TimerNotifier.clearRunning(context);
+                      return;
+                  }
+                  TimerNotifier.fireEnd(context);
+              }
+          }
           EOF
 
           cat << 'EOF' > offline-app/app/src/main/java/com/priyamrai/noxfocus/MainActivity.java
           package com.priyamrai.noxfocus;
 
+          import android.Manifest;
           import android.app.Activity;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
           import android.graphics.Color;
           import android.net.Uri;
+          import android.os.Build;
           import android.os.Bundle;
           import android.view.Window;
           import android.view.WindowManager;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.ValueCallback;
           import android.webkit.WebChromeClient;
           import android.webkit.WebResourceRequest;
           import android.webkit.WebResourceResponse;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
+          import android.widget.Toast;
           import androidx.webkit.WebViewAssetLoader;
+          import java.io.OutputStream;
+          import java.nio.charset.StandardCharsets;
 
           public class MainActivity extends Activity {
+              static volatile boolean foreground = false;
+
+              private static final int REQ_FILE = 101;
+              private static final int REQ_SAVE = 102;
+              private static final int REQ_NOTIF = 103;
+
               private WebView webView;
+              private ValueCallback<Uri[]> fileCallback;
+              private String pendingFileContent;
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
                   requestWindowFeature(Window.FEATURE_NO_TITLE);
-                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
                   webView = new WebView(this);
                   webView.setBackgroundColor(Color.parseColor("#09090B"));
@@ -463,7 +676,29 @@ jobs:
                           .addPathHandler("/", new WebViewAssetLoader.AssetsPathHandler(this))
                           .build();
 
-                  webView.setWebChromeClient(new WebChromeClient());
+                  webView.addJavascriptInterface(new Bridge(), "NoxNative");
+
+                  webView.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                                       FileChooserParams params) {
+                          if (fileCallback != null) fileCallback.onReceiveValue(null);
+                          fileCallback = callback;
+                          Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                          intent.addCategory(Intent.CATEGORY_OPENABLE);
+                          intent.setType("*/*");
+                          intent.putExtra(Intent.EXTRA_MIME_TYPES,
+                                  new String[] {"application/json", "text/plain", "application/octet-stream"});
+                          try {
+                              startActivityForResult(Intent.createChooser(intent, "Choose a backup file"), REQ_FILE);
+                          } catch (Exception e) {
+                              fileCallback.onReceiveValue(null);
+                              fileCallback = null;
+                          }
+                          return true;
+                      }
+                  });
+
                   webView.setWebViewClient(new WebViewClient() {
                       @Override
                       public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
@@ -488,15 +723,112 @@ jobs:
               }
 
               @Override
+              protected void onResume() {
+                  super.onResume();
+                  foreground = true;
+              }
+
+              @Override
+              protected void onPause() {
+                  foreground = false;
+                  super.onPause();
+              }
+
+              /** Back closes one layer inside the app (settings, stats...) and only exits from the timer. */
+              @Override
               public void onBackPressed() {
-                  if (webView != null && webView.canGoBack()) {
-                      webView.goBack();
-                  } else {
-                      super.onBackPressed();
+                  if (webView == null) {
+                      finish();
+                      return;
+                  }
+                  webView.evaluateJavascript(
+                      "(function(){try{return window.__noxBack?window.__noxBack():false}catch(e){return false}})()",
+                      value -> {
+                          if (!"true".equals(value)) finish();
+                      });
+              }
+
+              @Override
+              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+                  super.onActivityResult(requestCode, resultCode, data);
+                  if (requestCode == REQ_FILE) {
+                      if (fileCallback != null) {
+                          Uri[] result = null;
+                          if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                              result = new Uri[] {data.getData()};
+                          }
+                          fileCallback.onReceiveValue(result);
+                          fileCallback = null;
+                      }
+                  } else if (requestCode == REQ_SAVE) {
+                      if (resultCode == RESULT_OK && data != null && data.getData() != null && pendingFileContent != null) {
+                          try (OutputStream out = getContentResolver().openOutputStream(data.getData(), "wt")) {
+                              out.write(pendingFileContent.getBytes(StandardCharsets.UTF_8));
+                              Toast.makeText(this, "Backup saved", Toast.LENGTH_SHORT).show();
+                          } catch (Exception e) {
+                              Toast.makeText(this, "Could not save the backup", Toast.LENGTH_LONG).show();
+                          }
+                      }
+                      pendingFileContent = null;
+                  }
+              }
+
+              /** Functions the web app can call. They only exist inside this APK. */
+              private class Bridge {
+                  @JavascriptInterface
+                  public void scheduleTimer(final String endsAt, final String title, final String text, final String sound) {
+                      final long end;
+                      try {
+                          end = Long.parseLong(endsAt);
+                      } catch (NumberFormatException e) {
+                          return;
+                      }
+                      runOnUiThread(() -> {
+                          if (Build.VERSION.SDK_INT >= 33
+                                  && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                                  != PackageManager.PERMISSION_GRANTED) {
+                              requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+                          }
+                          TimerNotifier.schedule(MainActivity.this, end, title, text, "1".equals(sound));
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public void cancelTimer() {
+                      TimerNotifier.cancel(MainActivity.this);
+                  }
+
+                  @JavascriptInterface
+                  public void setKeepAwake(final String on) {
+                      runOnUiThread(() -> {
+                          if ("1".equals(on)) {
+                              getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                          } else {
+                              getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                          }
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public void saveFile(final String name, final String content) {
+                      runOnUiThread(() -> {
+                          pendingFileContent = content;
+                          Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                          intent.addCategory(Intent.CATEGORY_OPENABLE);
+                          intent.setType("application/json");
+                          intent.putExtra(Intent.EXTRA_TITLE, name);
+                          try {
+                              startActivityForResult(intent, REQ_SAVE);
+                          } catch (Exception e) {
+                              pendingFileContent = null;
+                              Toast.makeText(MainActivity.this, "No file manager found", Toast.LENGTH_LONG).show();
+                          }
+                      });
                   }
               }
           }
           EOF
+          node make-wav.js
 
       - name: Compile Signed Offline APK
         run: |
