@@ -404,6 +404,10 @@ jobs:
 
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <uses-permission android:name="android.permission.VIBRATE" />
+              <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+              <uses-permission
+                  android:name="android.permission.SCHEDULE_EXACT_ALARM"
+                  android:maxSdkVersion="32" />
 
               <application
                   android:allowBackup="true"
@@ -555,7 +559,12 @@ jobs:
                   try {
                       AlarmManager am = ctx.getSystemService(AlarmManager.class);
                       if (am != null) {
-                          am.setAlarmClock(new AlarmManager.AlarmClockInfo(endsAt, openApp(ctx)), alarmIntent(ctx));
+                          try {
+                              am.setAlarmClock(new AlarmManager.AlarmClockInfo(endsAt, openApp(ctx)), alarmIntent(ctx));
+                          } catch (SecurityException se) {
+                              // No exact-alarm permission: fall back to a slightly less precise alarm.
+                              am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, endsAt, alarmIntent(ctx));
+                          }
                       }
                   } catch (Throwable t) {
                       error = "alarm: " + t;
