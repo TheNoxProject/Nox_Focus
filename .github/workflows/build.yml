@@ -536,64 +536,87 @@ jobs:
               }
 
               /** Rings at endsAt even if the screen is off or the app is closed, and shows the countdown. */
-              static void schedule(Context ctx, long endsAt, String title, String text, boolean sound) {
-                  ensureChannels(ctx);
-                  SharedPreferences.Editor e = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit();
-                  e.putString("title", title);
-                  e.putString("text", text);
-                  e.putBoolean("sound", sound);
-                  e.apply();
-
-                  AlarmManager am = ctx.getSystemService(AlarmManager.class);
-                  if (am != null) {
-                      am.setAlarmClock(new AlarmManager.AlarmClockInfo(endsAt, openApp(ctx)), alarmIntent(ctx));
+              static String schedule(Context ctx, long endsAt, String title, String text, boolean sound) {
+                  String error = null;
+                  try {
+                      ensureChannels(ctx);
+                  } catch (Throwable t) {
+                      error = "channels: " + t;
                   }
-
-                  NotificationManager nm = ctx.getSystemService(NotificationManager.class);
-                  if (nm == null) return;
-                  Notification.Builder b = new Notification.Builder(ctx, CH_RUN)
-                          .setSmallIcon(R.drawable.ic_stat)
-                          .setContentTitle(title)
-                          .setContentText(text == null || text.isEmpty() ? "Time left" : text)
-                          .setContentIntent(openApp(ctx))
-                          .setOngoing(true)
-                          .setOnlyAlertOnce(true)
-                          .setShowWhen(true)
-                          .setWhen(endsAt)
-                          .setUsesChronometer(true)
-                          .setChronometerCountDown(true);
-                  nm.notify(ID_RUN, b.build());
+                  try {
+                      SharedPreferences.Editor e = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit();
+                      e.putString("title", title);
+                      e.putString("text", text);
+                      e.putBoolean("sound", sound);
+                      e.apply();
+                  } catch (Throwable t) {
+                      error = "prefs: " + t;
+                  }
+                  try {
+                      AlarmManager am = ctx.getSystemService(AlarmManager.class);
+                      if (am != null) {
+                          am.setAlarmClock(new AlarmManager.AlarmClockInfo(endsAt, openApp(ctx)), alarmIntent(ctx));
+                      }
+                  } catch (Throwable t) {
+                      error = "alarm: " + t;
+                  }
+                  try {
+                      NotificationManager nm = ctx.getSystemService(NotificationManager.class);
+                      if (nm != null) {
+                          Notification.Builder b = new Notification.Builder(ctx, CH_RUN)
+                                  .setSmallIcon(R.drawable.ic_stat)
+                                  .setContentTitle(title)
+                                  .setContentText(text == null || text.isEmpty() ? "Time left" : text)
+                                  .setContentIntent(openApp(ctx))
+                                  .setOngoing(true)
+                                  .setOnlyAlertOnce(true)
+                                  .setShowWhen(true)
+                                  .setWhen(endsAt)
+                                  .setUsesChronometer(true)
+                                  .setChronometerCountDown(true);
+                          nm.notify(ID_RUN, b.build());
+                      }
+                  } catch (Throwable t) {
+                      error = "notification: " + t;
+                  }
+                  return error;
               }
 
               static void cancel(Context ctx) {
-                  AlarmManager am = ctx.getSystemService(AlarmManager.class);
-                  if (am != null) am.cancel(alarmIntent(ctx));
+                  try {
+                      AlarmManager am = ctx.getSystemService(AlarmManager.class);
+                      if (am != null) am.cancel(alarmIntent(ctx));
+                  } catch (Throwable ignored) {}
                   clearRunning(ctx);
               }
 
               static void clearRunning(Context ctx) {
-                  NotificationManager nm = ctx.getSystemService(NotificationManager.class);
-                  if (nm != null) nm.cancel(ID_RUN);
+                  try {
+                      NotificationManager nm = ctx.getSystemService(NotificationManager.class);
+                      if (nm != null) nm.cancel(ID_RUN);
+                  } catch (Throwable ignored) {}
               }
 
               /** One soft chime and a buzz when a session ends while the app is not on screen. */
               static void fireEnd(Context ctx) {
-                  ensureChannels(ctx);
-                  clearRunning(ctx);
-                  SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-                  String title = prefs.getString("title", "Session");
-                  String text = prefs.getString("text", "");
-                  boolean sound = prefs.getBoolean("sound", true);
+                  try {
+                      ensureChannels(ctx);
+                      clearRunning(ctx);
+                      SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                      String title = prefs.getString("title", "Session");
+                      String text = prefs.getString("text", "");
+                      boolean sound = prefs.getBoolean("sound", true);
 
-                  NotificationManager nm = ctx.getSystemService(NotificationManager.class);
-                  if (nm == null) return;
-                  Notification.Builder b = new Notification.Builder(ctx, sound ? CH_END : CH_END_QUIET)
-                          .setSmallIcon(R.drawable.ic_stat)
-                          .setContentTitle(title + " finished")
-                          .setContentText(text == null || text.isEmpty() ? "Tap to continue" : text)
-                          .setContentIntent(openApp(ctx))
-                          .setAutoCancel(true);
-                  nm.notify(ID_END, b.build());
+                      NotificationManager nm = ctx.getSystemService(NotificationManager.class);
+                      if (nm == null) return;
+                      Notification.Builder b = new Notification.Builder(ctx, sound ? CH_END : CH_END_QUIET)
+                              .setSmallIcon(R.drawable.ic_stat)
+                              .setContentTitle(title + " finished")
+                              .setContentText(text == null || text.isEmpty() ? "Tap to continue" : text)
+                              .setContentIntent(openApp(ctx))
+                              .setAutoCancel(true);
+                      nm.notify(ID_END, b.build());
+                  } catch (Throwable ignored) {}
               }
           }
           EOF
@@ -623,6 +646,7 @@ jobs:
 
           import android.Manifest;
           import android.app.Activity;
+          import android.app.AlertDialog;
           import android.content.Intent;
           import android.content.pm.PackageManager;
           import android.graphics.Color;
@@ -642,6 +666,8 @@ jobs:
           import android.widget.Toast;
           import androidx.webkit.WebViewAssetLoader;
           import java.io.OutputStream;
+          import java.io.PrintWriter;
+          import java.io.StringWriter;
           import java.nio.charset.StandardCharsets;
 
           public class MainActivity extends Activity {
@@ -659,6 +685,7 @@ jobs:
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
                   requestWindowFeature(Window.FEATURE_NO_TITLE);
+                  installCrashReporter();
 
                   webView = new WebView(this);
                   webView.setBackgroundColor(Color.parseColor("#09090B"));
@@ -720,6 +747,35 @@ jobs:
                   });
 
                   webView.loadUrl("https://appassets.androidplatform.net/");
+                  showLastCrash();
+              }
+
+              /** Remembers the last crash so the next launch can show what went wrong. */
+              private void installCrashReporter() {
+                  final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+                  Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
+                      try {
+                          StringWriter sw = new StringWriter();
+                          error.printStackTrace(new PrintWriter(sw));
+                          String trace = sw.toString();
+                          if (trace.length() > 1500) trace = trace.substring(0, 1500);
+                          getSharedPreferences("nox_crash", MODE_PRIVATE).edit().putString("last", trace).commit();
+                      } catch (Throwable ignored) {}
+                      if (previous != null) previous.uncaughtException(thread, error);
+                  });
+              }
+
+              private void showLastCrash() {
+                  try {
+                      String last = getSharedPreferences("nox_crash", MODE_PRIVATE).getString("last", null);
+                      if (last == null) return;
+                      getSharedPreferences("nox_crash", MODE_PRIVATE).edit().remove("last").apply();
+                      new AlertDialog.Builder(this)
+                              .setTitle("Nox Focus crashed last time")
+                              .setMessage(last)
+                              .setPositiveButton("OK", null)
+                              .show();
+                  } catch (Throwable ignored) {}
               }
 
               @Override
@@ -784,28 +840,39 @@ jobs:
                           return;
                       }
                       runOnUiThread(() -> {
-                          if (Build.VERSION.SDK_INT >= 33
-                                  && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                                  != PackageManager.PERMISSION_GRANTED) {
-                              requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+                          try {
+                              if (Build.VERSION.SDK_INT >= 33
+                                      && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                                      != PackageManager.PERMISSION_GRANTED) {
+                                  requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+                              }
+                              String error = TimerNotifier.schedule(MainActivity.this, end, title, text, "1".equals(sound));
+                              if (error != null) {
+                                  Toast.makeText(MainActivity.this, "Alert setup problem: " + error, Toast.LENGTH_LONG).show();
+                              }
+                          } catch (Throwable t) {
+                              Toast.makeText(MainActivity.this, "Alert setup problem: " + t, Toast.LENGTH_LONG).show();
                           }
-                          TimerNotifier.schedule(MainActivity.this, end, title, text, "1".equals(sound));
                       });
                   }
 
                   @JavascriptInterface
                   public void cancelTimer() {
-                      TimerNotifier.cancel(MainActivity.this);
+                      try {
+                          TimerNotifier.cancel(MainActivity.this);
+                      } catch (Throwable ignored) {}
                   }
 
                   @JavascriptInterface
                   public void setKeepAwake(final String on) {
                       runOnUiThread(() -> {
-                          if ("1".equals(on)) {
-                              getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                          } else {
-                              getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                          }
+                          try {
+                              if ("1".equals(on)) {
+                                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                              } else {
+                                  getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                              }
+                          } catch (Throwable ignored) {}
                       });
                   }
 
